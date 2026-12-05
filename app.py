@@ -4,7 +4,7 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel, Field
 
 
@@ -74,7 +74,7 @@ def load_state():
             st.secrets["gcp_service_account"], scopes=scopes
         )
         gc = gspread.authorize(creds)
-        sh = gc.open_by_key(st.secrets["SHEET_ID"])
+        sh = gc.open_by_key(st.secrets["SHEET_ID"].strip())
         ws = sh.sheet1
         raw = ws.acell("A1").value
         if raw:
@@ -95,7 +95,7 @@ def save_state(state):
             st.secrets["gcp_service_account"], scopes=scopes
         )
         gc = gspread.authorize(creds)
-        sh = gc.open_by_key(st.secrets["SHEET_ID"])
+        sh = gc.open_by_key(st.secrets["SHEET_ID"].strip())
         ws = sh.sheet1
         ws.update("A1", [[json.dumps(state)]])
     with open(STATE_FILE, "w", encoding="utf-8") as f:
@@ -103,9 +103,13 @@ def save_state(state):
 
 
 def analyze_transcript(
-    api_key: str, sow_text: str, current_actions: list, transcript_text: str
+    api_key: str,
+    sow_text: str,
+    current_actions: list,
+    transcript_text: str,
+    model_name: str = "gemini-3.8-flash",
 ) -> MeetingAnalysisResult:
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key.strip())
     prompt = f"""
 You are a Delivery Governance & Meeting Intelligence Agent.
 Analyze the NEW MEETING TRANSCRIPT against the authoritative STATEMENT OF WORK (SOW) and the EXISTING ACTION LEDGER from previous meetings.
@@ -130,7 +134,7 @@ Rules:
 {transcript_text}
 """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=model_name,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -151,137 +155,6 @@ with st.sidebar:
     api_key = st.secrets.get("GEMINI_API_KEY", "") or st.text_input(
         "Gemini API Key", type="password"
     )
-
-    st.subheader("1. Baseline SOW")
-    sow_input = st.text_area(
-        "Paste Statement of Work (Markdown/Text)",
-        value=state.get("sow_text", ""),
-        height=250,
-    )
-    if st.button("Save SOW Baseline"):
-        state["sow_text"] = sow_input
-        save_state(state)
-        st.success("SOW Baseline saved!")
-
-    if st.button("Reset Action Ledger (New Project)"):
-        state["actions"] = []
-        state["history"] = []
-        save_state(state)
-        st.warning("Action ledger cleared.")
-
-tab1, tab2, tab3 = st.tabs(
-    ["🎙️ Process New Transcript", "📊 Live Action Ledger", "📜 Meeting History"]
-)
-
-with tab1:
-    st.subheader("Paste Meeting Transcript")
-    transcript = st.text_area(
-        "Paste transcript here...",
-        height=280,
-        placeholder="Paste your meeting transcript with speaker names and dates...",
-    )
-
-    if st.button("Run Agent & Update Ledger", type="primary"):
-        if not api_key:
-            st.error("Please add your free Gemini API key in Streamlit Secrets or the sidebar.")
-        elif not state.get("sow_text"):
-            st.error("Please save your Statement of Work (SOW) in the sidebar first.")
-        elif not transcript.strip():
-            st.error("Please paste a meeting transcript.")
-        else:
-            with st.spinner(
-                "Reconciling prior actions, extracting new tasks, and checking SOW deviations..."
-            ):
-                result = analyze_transcript(
-                    api_key, state["sow_text"], state["actions"], transcript
-                )
-
-                action_map = {a["action_id"]: a for a in state["actions"]}
-                for upd in result.prior_action_updates:
-                    action_map[upd.action_id] = {
-                        "action_id": upd.action_id,
-                        "description": upd.description,
-                        "owner": upd.owner,
-                        "original_deadline": upd.original_deadline,
-                        "current_deadline": upd.new_deadline,
-                        "status": upd.status,
-                        "variance_days": upd.variance_days,
-                        "notes": upd.notes,
-                    }
-                for new_act in result.new_actions:
-                    action_map[new_act.action_id] = {
-                        "action_id": new_act.action_id,
-                        "description": new_act.description,
-                        "owner": new_act.owner,
-                        "original_deadline": new_act.deadline,
-                        "current_deadline": new_act.deadline,
-                        "status": "Open",
-                        "variance_days": 0,
-                        "notes": f"Deps: {new_act.dependencies} | SOW: {new_act.linked_sow_section}",
-                    }
-
-                state["actions"] = list(action_map.values())
-                state["history"].append(
-                    {
-                        "processed_at": datetime.now().isoformat(),
-                        "result": result.model_dump(),
-                    }
-                )
-                save_state(state)
-
-            st.success(f"Processed: {result.meeting_title} ({result.meeting_date})")
-            st.info(f"**Summary:** {result.executive_summary}")
-
-            st.markdown("### 🚨 SOW Deviations & Variance Alerts")
-            if result.sow_deviations:
-                st.dataframe(
-                    pd.DataFrame([d.model_dump() for d in result.sow_deviations]),
-                    use_container_width=True,
-                )
-            else:
-                st.write("No SOW deviations detected.")
-
-            st.markdown("### 🔄 Updates to Prior Actions")
-            if result.prior_action_updates:
-                st.dataframe(
-                    pd.DataFrame([u.model_dump() for u in result.prior_action_updates]),
-                    use_container_width=True,
-                )
-            else:
-                st.write("No prior actions to reconcile (first meeting).")
-
-            st.markdown("### ✅ New Actions (With Owner & Deadline)")
-            if result.new_actions:
-                st.dataframe(
-                    pd.DataFrame([a.model_dump() for a in result.new_actions]),
-                    use_container_width=True,
-                )
-
-            st.markdown("### 📝 General TODOs & Open Questions")
-            if result.todos:
-                st.dataframe(
-                    pd.DataFrame([t.model_dump() for t in result.todos]),
-                    use_container_width=True,
-                )
-
-with tab2:
-    st.subheader("Master Project Action Ledger")
-    if state["actions"]:
-        df = pd.DataFrame(state["actions"])
-        st.dataframe(df, use_container_width=True)
-        st.download_button(
-            "Download Action Ledger (CSV)",
-            df.to_csv(index=False),
-            "northstar_action_ledger.csv",
-            "text/csv",
-        )
-    else:
-        st.write("No actions logged yet. Paste Transcript 1 in the first tab to begin.")
-
-with tab3:
-    st.subheader("Processed Meeting Logs")
-    for entry in reversed(state.get("history", [])):
-        res = entry["result"]
-        with st.expander(f"{res['meeting_date']} — {res['meeting_title']}"):
-            st.write(res["executive_summary"])
-            st.json(res)
+    model_name = st.selectbox(
+        "Gemini Model",
+        options=["gemini-3.8-flash", "gemini-3.5-flash-lite"],
