@@ -64,18 +64,22 @@ class MeetingAnalysisResult(BaseModel):
 STATE_FILE = "project_state.json"
 
 
+def _get_worksheet():
+    import gspread
+    from google.oauth2.service_account import Credentials
+
+    scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+    creds = Credentials.from_service_account_info(
+        st.secrets["gcp_service_account"], scopes=scopes
+    )
+    gc = gspread.authorize(creds)
+    sh = gc.open_by_key(str(st.secrets["SHEET_ID"]).strip())
+    return sh.sheet1
+
+
 def load_state():
     if "gcp_service_account" in st.secrets and "SHEET_ID" in st.secrets:
-        import gspread
-        from google.oauth2.service_account import Credentials
-
-        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
-        creds = Credentials.from_service_account_info(
-            st.secrets["gcp_service_account"], scopes=scopes
-        )
-        gc = gspread.authorize(creds)
-        sh = gc.open_by_key(st.secrets["SHEET_ID"].strip())
-        ws = sh.sheet1
+        ws = _get_worksheet()
         raw = ws.acell("A1").value
         if raw:
             return json.loads(raw)
@@ -87,16 +91,7 @@ def load_state():
 
 def save_state(state):
     if "gcp_service_account" in st.secrets and "SHEET_ID" in st.secrets:
-        import gspread
-        from google.oauth2.service_account import Credentials
-
-        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
-        creds = Credentials.from_service_account_info(
-            st.secrets["gcp_service_account"], scopes=scopes
-        )
-        gc = gspread.authorize(creds)
-        sh = gc.open_by_key(st.secrets["SHEET_ID"].strip())
-        ws = sh.sheet1
+        ws = _get_worksheet()
         ws.update("A1", [[json.dumps(state)]])
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
@@ -112,49 +107,4 @@ def analyze_transcript(
     client = genai.Client(api_key=api_key.strip())
     prompt = f"""
 You are a Delivery Governance & Meeting Intelligence Agent.
-Analyze the NEW MEETING TRANSCRIPT against the authoritative STATEMENT OF WORK (SOW) and the EXISTING ACTION LEDGER from previous meetings.
-
-Rules:
-1. Reconcile EVERY open/pending item in EXISTING ACTION LEDGER against the new transcript. Calculate exact calendar day variance (actual lateness vs. forecast movement).
-2. Extract all net-new Actions (assign sequential IDs continuing from existing IDs, e.g., ACT-009) with single accountable Owner, Deadline, Dependencies, and linked SOW section.
-3. Extract general TODOs / open questions (like unapproved scope questions) separately from committed Actions.
-4. Compare all discussions, scope requests, and date shifts against the SOW. Distinguish clearly between:
-   - Actual variance (already occurred)
-   - Forecast variance (projected date shift, not a formal baseline change)
-   - Proposed out-of-scope changes (not authorized without written change approval)
-5. Never invent facts or approve scope changes unless explicitly signed off per the SOW's Change Control rules.
-
-=== STATEMENT OF WORK (BASELINE) ===
-{sow_text}
-
-=== EXISTING ACTION LEDGER ===
-{json.dumps(current_actions, indent=2)}
-
-=== NEW MEETING TRANSCRIPT ===
-{transcript_text}
-"""
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=MeetingAnalysisResult,
-            temperature=0.1,
-        ),
-    )
-    return MeetingAnalysisResult.model_validate_json(response.text)
-
-
-st.set_page_config(page_title="SOW & Action Tracker Agent", layout="wide")
-st.title("📋 Meeting Action & SOW Deviation Agent")
-
-state = load_state()
-
-with st.sidebar:
-    st.header("⚙️ Project Setup")
-    api_key = st.secrets.get("GEMINI_API_KEY", "") or st.text_input(
-        "Gemini API Key", type="password"
-    )
-    model_name = st.selectbox(
-        "Gemini Model",
-        options=["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+Analyze the NEW MEETING
